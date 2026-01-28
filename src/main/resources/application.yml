@@ -1,0 +1,18 @@
+server:
+  port: 9090   # Camel REST consumer will be exposed on this port
+
+camel:
+  springboot:
+    name: xml-to-rest-camel
+  component:
+    platform-http:
+    # If you need to tweak, put options here. Usually defaults work fine.
+    # e.g., response-buffer-size: 65536
+    # enabled: true
+  main:
+    # Enable route summary on startup logs
+    routes-collector-enabled: true
+logging:
+  level:
+    root: INFO
+    org.apache.camel: INFO
