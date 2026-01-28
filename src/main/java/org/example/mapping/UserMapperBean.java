@@ -8,30 +8,17 @@ import java.util.Arrays;
 
 @Component
 public class UserMapperBean {
-
-    /**
-     * Split rule: first token -> firstName; remaining tokens (if any) -> lastName.
-     * Adjust this logic if you prefer "last token as lastName", or want to handle particles.
-     */
     public User toUser(IncomingUser in) {
         if (in == null) return null;
-
         String full = in.getFullName() == null ? "" : in.getFullName().trim().replaceAll("\\s+", " ");
-
-        String first = "";
-        String last  = "";
-
+        String first = "", last = "";
         if (!full.isEmpty()) {
-            String[] parts = full.split(" ");
-            if (parts.length == 1) {
-                first = parts[0];
-            } else {
-                first = parts[0];
-                last  = String.join(" ", Arrays.copyOfRange(parts, 1, parts.length));
-            }
+            String[] p = full.split(" ");
+            if (p.length == 1) { first = p[0]; }
+            else { first = p[0]; last = String.join(" ", Arrays.copyOfRange(p, 1, p.length)); }
         }
-
         User u = new User();
+        u.setId(in.getId());
         u.setFirstName(first);
         u.setLastName(last);
         u.setEmail(in.getEmail());

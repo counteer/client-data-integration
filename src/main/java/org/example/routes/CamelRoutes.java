@@ -1,4 +1,4 @@
-package org.example.routes;
+package org.example;
 
 import org.apache.camel.Exchange;
 import org.apache.camel.builder.RouteBuilder;
@@ -12,111 +12,83 @@ public class CamelRoutes extends RouteBuilder {
     public void configure() {
 
         from("platform-http:/xml/users?httpMethodRestrict=POST")
-                .routeId("xml-to-users-clean")
+                .routeId("xml-to-users-return-backend-as-xml")
                 .log("Incoming XML:\n${body}")
 
-                // 1) XML -> IncomingUser (Jackson XML)
+                // 1) XML -> IncomingUser
                 .unmarshal().jacksonXml(org.example.model.IncomingUser.class)
 
-                // 2) Map via bean (your 'transformer' style)
+                // 2) Map IncomingUser -> User (split fullName)
                 .transform().method(org.example.mapping.UserMapperBean.class, "toUser")
 
-                // (Optional) keep copy of mapped user for returning as XML
-                .setProperty("mappedUser").body()
-
-                // 3) Mapped User -> JSON for backend
+                // 3) User -> JSON for backend
                 .marshal().json(JsonLibrary.Jackson)
                 .setHeader(Exchange.CONTENT_TYPE, constant("application/json"))
 
-                // 4) Avoid URL/header pollution when bridging HTTP
+                // 4) Avoid HTTP header pollution when bridging
                 .removeHeaders("CamelHttp*")
 
-                // 5) Call backend; do not throw on 4xx/5xx so we can branch
+                // 5) POST to backend; don't throw on non-2xx so we can branch
                 .toD("http://localhost:8080/users"
                         + "?httpMethod=POST"
                         + "&bridgeEndpoint=true"
                         + "&throwExceptionOnFailure=false")
 
-                // 6) Decide response by backend status; always return XML to caller
+                // 6) Handle success vs error
                 .choice()
-                .when().simple("${header.CamelHttpResponseCode} in '200,201'")
-                // Return the mapped user as XML (echo)
-                .setBody(exchangeProperty("mappedUser"))
+
+                // ========== SUCCESS path (2xx) ==========
+                .when().simple("${header.CamelHttpResponseCode} >= 200 && ${header.CamelHttpResponseCode} < 300")
+                // Decide based on body presence / Location header
+                .choice()
+                // ---- Case A: Backend returned JSON body -> convert to XML and return
+                .when().simple("${body} != null && ${body} != ''")
+
+                .log("RESPONSE TO CLIENT (as POJO before XML): ${body}")
+                .unmarshal().json(JsonLibrary.Jackson, org.example.model.User.class)
+                .log("RESPONSE TO CLIENT (XML): ${body}")
+
+                .marshal().jacksonXml(org.example.model.CreatedUser.class)
+                .setHeader(Exchange.CONTENT_TYPE, constant("application/xml"))
+                .setHeader(Exchange.HTTP_RESPONSE_CODE, header("CamelHttpResponseCode"))
+
+                // ---- Case B: No body, but Location -> follow-up GET, then convert to XML and return
+                .when(header("Location").isNotNull())
+                // Keep and clean headers for the GET
+                .setHeader("CamelHttpUri", header("Location"))
+                .removeHeaders("CamelHttp*")
+                // Optionally request JSON explicitly
+                .setHeader("Accept", constant("application/json"))
+                // GET the created resource
+                .toD("${header.CamelHttpUri}"
+                        + "?httpMethod=GET"
+                        + "&bridgeEndpoint=true"
+                        + "&throwExceptionOnFailure=false")
+
+                // Convert the fetched JSON to XML for the client
+                .unmarshal().json(JsonLibrary.Jackson, org.example.model.User.class)
                 .marshal().jacksonXml()
                 .setHeader(Exchange.CONTENT_TYPE, constant("application/xml"))
-                .setHeader(Exchange.HTTP_RESPONSE_CODE, header("CamelHttpResponseCode"))
+                // If backend GET returned 200/OK, you can override the response code
+                .setHeader(Exchange.HTTP_RESPONSE_CODE, constant(200))
 
-                .when().simple("${header.CamelHttpResponseCode} == 409")
-                .setBody(simple(
-                        "<Error><status>409</status><code>CONFLICT</code>"
-                                + "<message>Resource already exists</message></Error>"
-                ))
-                .setHeader(Exchange.CONTENT_TYPE, constant("application/xml"))
-                .setHeader(Exchange.HTTP_RESPONSE_CODE, constant(409))
-
-                .when().simple("${header.CamelHttpResponseCode} >= 400 && ${header.CamelHttpResponseCode} < 500")
-                .convertBodyTo(String.class)
-                .setBody(simple(
-                        "<Error><status>${header.CamelHttpResponseCode}</status>"
-                                + "<code>CLIENT_ERROR</code><details><![CDATA[${body}]]></details></Error>"
-                ))
-                .setHeader(Exchange.CONTENT_TYPE, constant("application/xml"))
-                .setHeader(Exchange.HTTP_RESPONSE_CODE, header("CamelHttpResponseCode"))
-
+                // ---- Case C: No body and no Location -> return minimal XML with status
                 .otherwise()
-                .convertBodyTo(String.class)
                 .setBody(simple(
-                        "<Error><status>${header.CamelHttpResponseCode}</status>"
-                                + "<code>UPSTREAM_FAILURE</code><message>Backend service error</message></Error>"
+                        "<Result><status>${header.CamelHttpResponseCode}</status></Result>"
                 ))
                 .setHeader(Exchange.CONTENT_TYPE, constant("application/xml"))
                 .setHeader(Exchange.HTTP_RESPONSE_CODE, header("CamelHttpResponseCode"))
+                .endChoice()
+
+                // ========== ERROR path (4xx/5xx) ==========
+                .otherwise()
+                // Pass-through status and content-type; body remains as backend returned
+                .setHeader(Exchange.HTTP_RESPONSE_CODE, header("CamelHttpResponseCode"))
+                .choice()
+                .when(header("Content-Type").isNotNull())
+                .setHeader(Exchange.CONTENT_TYPE, header("Content-Type"))
+                .endChoice()
                 .end();
     }
 }
-
-//package org.example.routes;
-//
-//import org.apache.camel.Exchange;
-//import org.apache.camel.builder.RouteBuilder;
-//import org.apache.camel.component.jacksonxml.JacksonXMLDataFormat;
-//import org.apache.camel.model.dataformat.JsonLibrary;
-//import org.springframework.stereotype.Component;
-//
-//@Component
-//public class CamelRoutes extends RouteBuilder {
-//
-//    @Override
-//    public void configure() {
-//
-//        JacksonXMLDataFormat xmlDf = new JacksonXMLDataFormat(org.example.model.User.class);
-//
-//        restConfiguration()
-//                .component("platform-http")
-//                .contextPath("/");
-//
-//        rest("/xml")
-//                .post("/users")
-//                .consumes("application/xml")
-//                .produces("application/json")
-//                .to("direct:processUserXml");
-//
-//        from("direct:processUserXml")
-//                .routeId("xml-to-users")
-//                .log("Incoming XML:\n${body}")
-//                // XML -> POJO using Jackson XML
-//                .unmarshal().jacksonXml(org.example.model.User.class)
-//                .log("POJO: ${body}")
-//                // POJO -> JSON
-//                .marshal().json(JsonLibrary.Jackson)
-//                .setHeader(Exchange.CONTENT_TYPE, constant("application/json"))
-//                // POST to your REST endpoint
-//                .toD("http://localhost:8080/users?httpMethod=POST&bridgeEndpoint=true")
-//                .setHeader(Exchange.HTTP_RESPONSE_CODE, header("CamelHttpResponseCode"))
-//                .unmarshal().json(JsonLibrary.Jackson, org.example.model.User.class)
-//                .marshal().jacksonXml()
-//                .setHeader(Exchange.CONTENT_TYPE, constant("application/xml"))
-//                .setHeader(Exchange.HTTP_RESPONSE_CODE, header("CamelHttpResponseCode"))
-//        ;
-//    }
-//}
